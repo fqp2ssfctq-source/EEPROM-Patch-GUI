@@ -145,14 +145,23 @@ class CP2112I2C:
         except Exception: pass
 
     def write_byte(self, i2c_8bit, reg, value):
+        """바이트 1개 쓰기. EEPROM 쓰기 사이클 대기를 위한 ACK polling 포함."""
         self._check_open()
         buf = (ctypes.c_uint8 * 2)(reg & 0xFF, value & 0xFF)
-        st = self._dll.HidSmbus_WriteRequest(
-            self._handle, ctypes.c_uint8(i2c_8bit & 0xFE),
-            buf, ctypes.c_uint8(2))
-        if st != self.HID_SMBUS_SUCCESS:
-            raise IOError(f"WriteRequest 실패 (0x{st:02X})")
-        self._wait_complete()
+        for attempt in range(10):   # 최대 10회 재시도 (100ms)
+            st = self._dll.HidSmbus_WriteRequest(
+                self._handle, ctypes.c_uint8(i2c_8bit & 0xFE),
+                buf, ctypes.c_uint8(2))
+            if st != self.HID_SMBUS_SUCCESS:
+                raise IOError(f"WriteRequest 실패 (0x{st:02X})")
+            try:
+                self._wait_complete()
+                return
+            except IOError as e:
+                if "S1=0x00" in str(e) and attempt < 9:
+                    time.sleep(0.010)   # EEPROM 쓰기 사이클 대기 (10ms)
+                    continue
+                raise
 
     def write_burst(self, i2c_8bit, start_reg, data_list):
         for i, val in enumerate(data_list):
