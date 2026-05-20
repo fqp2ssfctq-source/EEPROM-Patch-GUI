@@ -639,6 +639,13 @@ class StandardTab(tk.Frame):
                      bg=bg3, fg=t1, font=fnt_s,
                      insertbackground=t1).pack(side="left", padx=1)
 
+        tk.Label(pw_fr, text="  ", bg=bg1).pack(side="left")
+        self.pw_use_var = tk.BooleanVar(value=True)
+        tk.Checkbutton(pw_fr, text="Write 시 PW Unlock 실행",
+                       variable=self.pw_use_var,
+                       bg=bg1, fg=t1, selectcolor=bg3, font=fnt_s,
+                       activebackground=bg1).pack(side="left", padx=4)
+
         self._on_pw_type()
 
         # ── 테이블 헤더 ──
@@ -705,6 +712,7 @@ class StandardTab(tk.Frame):
         # 마지막 설정 복원 후 변경 시 자동 저장
         self._load_settings()
         self.pw_type_var.trace_add("write", self._save_settings)
+        self.pw_use_var.trace_add("write", self._save_settings)
         for v in self._odm_vars:
             v.trace_add("write", self._save_settings)
         self.i2c_var.trace_add("write", self._save_settings)
@@ -790,6 +798,7 @@ class StandardTab(tk.Frame):
             "pw_type": self.pw_type_var.get(),
             "odm_pw":  [v.get() for v in self._odm_vars],
             "i2c_addr": self.i2c_var.get(),
+            "pw_use":  self.pw_use_var.get(),
         }
         _write_settings(data)
 
@@ -803,6 +812,8 @@ class StandardTab(tk.Frame):
                 var.set(val)
         if "i2c_addr" in cfg:
             self.i2c_var.set(cfg["i2c_addr"])
+        if "pw_use" in cfg:
+            self.pw_use_var.set(cfg["pw_use"])
 
     def _get_pw_bytes(self):
         if self.pw_type_var.get() == "ltdk":
@@ -991,11 +1002,12 @@ class StandardTab(tk.Frame):
                     if pk in page_cache:
                         page_cache[pk][idx] = val
 
-                # ── 4. Password Unlock → 즉시 쓰기 (윈도우 내) ──
-                try:
-                    self._pw_unlock(conn)
-                except OSError as _pw_err:
-                    logging.warning("PW unlock 실패 (계속 진행): %s", _pw_err)
+                # ── 4. Password Unlock (체크박스 선택 시에만) ──
+                if self.pw_use_var.get():
+                    try:
+                        self._pw_unlock(conn)
+                    except OSError as _pw_err:
+                        logging.warning("PW unlock 실패 (계속 진행): %s", _pw_err)
 
                 # ── 5. 쓰기 ──
                 log_entries = []
