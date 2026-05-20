@@ -22,11 +22,11 @@ def _app_dir():
 def _setup_crash_log():
     p = os.path.join(_app_dir(), "patch_crash.log")
     h = logging.FileHandler(p, encoding="utf-8", mode="a")
-    h.setLevel(logging.ERROR)
+    h.setLevel(logging.DEBUG)
     h.setFormatter(logging.Formatter(
         "%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
     logging.getLogger().addHandler(h)
-    logging.getLogger().setLevel(logging.ERROR)
+    logging.getLogger().setLevel(logging.DEBUG)
 
 # ── Theme ─────────────────────────────────────────────────
 T = {
@@ -285,9 +285,13 @@ CMIS_SN    = ("p00", 38, 16)
 # ── Password 주소 ─────────────────────────────────────────
 # 빛과전자 기본 PW 값 (4C 54 44 4B = "LTDK")
 LTDK_PW = [0x4C, 0x54, 0x44, 0x4B]
-SFF8472_PW_ADDRS = [0x7B, 0x7C, 0x7D, 0x7E]  # I2C A0h
-SFF8636_PW_ADDRS = [0x7B, 0x7C, 0x7D, 0x7E]  # I2C A0h
-CMIS_PW_ADDRS    = [0x7A, 0x7B, 0x7C, 0x7D]  # I2C A0h
+# PW 레지스터 주소 / I2C (표준별 고정값)
+# SFF-8472: A2h 공간, reg 7B~7E  (확인됨)
+# SFF-8636: A0h 공간, reg 7B~7E
+# CMIS:     A0h 공간, reg 7A~7D
+SFF8472_PW_ADDRS = [0x7B, 0x7C, 0x7D, 0x7E];  SFF8472_PW_I2C = 0xA2
+SFF8636_PW_ADDRS = [0x7B, 0x7C, 0x7D, 0x7E];  SFF8636_PW_I2C = 0xA0
+CMIS_PW_ADDRS    = [0x7A, 0x7B, 0x7C, 0x7D];  CMIS_PW_I2C    = 0xA0
 
 # ── 체크섬 계산 ────────────────────────────────────────────
 def _calc_cc_8472(page_cache):
@@ -382,6 +386,11 @@ class PatchRow:
 
         fnt = ("Consolas", 9)
         entry_bg = T["bg3"]; fg = T["t1"]
+
+        # ── 순번 ──
+        self.num_lbl = tk.Label(self.frame, text="", bg=bg_color,
+                                fg=T["t3"], font=fnt, width=3, anchor="e")
+        self.num_lbl.pack(side="left", padx=(2, 4))
 
         # ── Type 선택 ──
         self.type_var = tk.StringVar(value="Hex")
@@ -488,6 +497,9 @@ class PatchRow:
         else:
             return _parse_hex_str(s)
 
+    def set_num(self, n: int):
+        self.num_lbl.config(text=str(n))
+
     def destroy(self):
         self.frame.destroy()
 
@@ -525,14 +537,15 @@ class StandardTab(tk.Frame):
     """SFF-8472 / SFF-8636 / CMIS 공통 탭 클래스."""
 
     def __init__(self, parent, std_name, pages_cfg, fields,
-                 pw_addrs, sn_loc, calc_cc_fn):
+                 pw_addrs, pw_i2c, sn_loc, calc_cc_fn):
         super().__init__(parent, bg=T["bg1"])
-        self.std_name    = std_name
-        self.pages_cfg   = pages_cfg
-        self.fields      = fields
-        self.pw_addrs    = pw_addrs   # list of 4 reg addrs
-        self.sn_loc      = sn_loc     # (page_key, start, length)
-        self.calc_cc     = calc_cc_fn
+        self.std_name  = std_name
+        self.pages_cfg = pages_cfg
+        self.fields    = fields
+        self.pw_addrs  = pw_addrs   # list of 4 reg addrs
+        self.pw_i2c    = pw_i2c     # 8-bit I2C address for PW write
+        self.sn_loc    = sn_loc     # (page_key, start, length)
+        self.calc_cc   = calc_cc_fn
 
         self._std_cfg = {"pages": pages_cfg, "fields": fields}
         self._rows: list[PatchRow] = []
@@ -615,7 +628,7 @@ class StandardTab(tk.Frame):
         # ── 테이블 헤더 ──
         hdr_fr = tk.Frame(self, bg=bg2, pady=2)
         hdr_fr.pack(fill="x", padx=10, pady=(6, 0))
-        for text, w in [("유형", 7), ("페이지 / 필드", 32),
+        for text, w in [("#", 3), ("유형", 7), ("페이지 / 필드", 32),
                          ("현재값", 30), ("수정값", 30)]:
             tk.Label(hdr_fr, text=text, bg=bg2, fg=acc,
                      font=("Consolas", 9, "bold"),
@@ -760,11 +773,14 @@ class StandardTab(tk.Frame):
         return vals
 
     def _pw_unlock(self, conn):
-        pw_vals = self._get_pw_bytes()
-        i2c_7bit = self._get_i2c_7bit()
+        pw_vals  = self._get_pw_bytes()
+        pw_hex   = " ".join(f"{v:02X}" for v in pw_vals)
+        addr_hex = " ".join(f"{a:02X}" for a in self.pw_addrs)
+        logging.info("PW Unlock: I2C=0x%02X  reg=[%s]  val=[%s]",
+                     self.pw_i2c, addr_hex, pw_hex)
         for addr, val in zip(self.pw_addrs, pw_vals):
-            conn.write_byte(i2c_7bit << 1, addr, val)
-        time.sleep(0.05)
+            conn.write_byte(self.pw_i2c, addr, val)
+        time.sleep(0.01)
 
     def _get_i2c_7bit(self):
         try:
@@ -773,6 +789,10 @@ class StandardTab(tk.Frame):
             return 0x50
 
     # ── 행 관리 ────────────────────────────────────────────
+    def _renumber(self):
+        for i, r in enumerate(self._rows, 1):
+            r.set_num(i)
+
     def _add_row(self):
         idx = len(self._rows)
         bg = T["bg2"] if idx % 2 == 0 else T["bg3"]
@@ -783,12 +803,14 @@ class StandardTab(tk.Frame):
             if isinstance(child, tk.Button) and child["text"] == "✕":
                 child.config(command=row._del)
         self._rows.append(row)
+        self._renumber()
         self.after(50, self._on_rows_resize)
 
     def _delete_row(self, row):
         if row in self._rows:
             self._rows.remove(row)
         row.destroy()
+        self._renumber()
         self._on_rows_resize()
 
     # ── 상태 표시 ──────────────────────────────────────────
@@ -905,16 +927,13 @@ class StandardTab(tk.Frame):
             try:
                 conn = self._open_conn()
 
-                # ── 1. Password Unlock ──
-                self._pw_unlock(conn)
-
-                # ── 2. 체크섬 계산을 위해 변경 대상 페이지 읽기 ──
+                # ── 1. 체크섬 계산을 위해 변경 대상 페이지 읽기 (언락 전) ──
                 affected_pks = {pk for pk, _, _, _, _ in items_snapshot}
                 page_cache = {}
                 for pk in affected_pks:
                     page_cache[pk] = list(_read_full_page(conn, self.pages_cfg, pk))
 
-                # ── 3. 변경 적용 ──
+                # ── 2. 변경 적용 ──
                 orig_cache = copy.deepcopy(page_cache)
                 for pk, start, new_bytes, vtype, row in items_snapshot:
                     data = page_cache[pk]
@@ -922,15 +941,20 @@ class StandardTab(tk.Frame):
                         if start + i < len(data):
                             data[start + i] = b
 
-                # ── 4. 체크섬 재계산 ──
+                # ── 3. 체크섬 재계산 ──
                 cc_updates = self.calc_cc(page_cache)
                 for (pk, idx), val in cc_updates.items():
                     if pk in page_cache:
                         page_cache[pk][idx] = val
 
+                # ── 4. Password Unlock → 즉시 쓰기 (윈도우 내) ──
+                try:
+                    self._pw_unlock(conn)
+                except OSError as _pw_err:
+                    logging.warning("PW unlock 실패 (계속 진행): %s", _pw_err)
+
                 # ── 5. 쓰기 ──
                 log_entries = []
-                i2c_8bit = (self._get_i2c_7bit() << 1) & 0xFE
 
                 for pk, start, new_bytes, vtype, row in items_snapshot:
                     i2c, page_num, base_reg, label = self.pages_cfg[pk]
@@ -955,13 +979,16 @@ class StandardTab(tk.Frame):
 
                     log_entries.append((pk, start + base_reg, fname, old_str, new_str))
 
-                # CC 바이트 쓰기
+                # CC 바이트 쓰기 (모듈이 자체 계산하면 NACK → 무시)
                 for (pk, idx), val in cc_updates.items():
                     i2c, page_num, base_reg, _ = self.pages_cfg[pk]
                     if page_num is not None:
                         conn.set_page(page_num)
                     eff_i2c = i2c if page_num is None else 0xA0
-                    conn.write_byte(eff_i2c, base_reg + idx, val)
+                    try:
+                        conn.write_byte(eff_i2c, base_reg + idx, val)
+                    except OSError:
+                        logging.warning("CC 0x%02X 쓰기 NACK (모듈 자체 계산)", base_reg + idx)
 
                 # 페이지 복원
                 conn.set_page(0) if any(
@@ -1045,6 +1072,7 @@ class EEPROMPatchApp(tk.Tk):
             pages_cfg=SFF8472_PAGES,
             fields=SFF8472_FIELDS,
             pw_addrs=SFF8472_PW_ADDRS,
+            pw_i2c=SFF8472_PW_I2C,
             sn_loc=SFF8472_SN,
             calc_cc_fn=_calc_cc_8472,
         )
@@ -1057,6 +1085,7 @@ class EEPROMPatchApp(tk.Tk):
             pages_cfg=SFF8636_PAGES,
             fields=SFF8636_FIELDS,
             pw_addrs=SFF8636_PW_ADDRS,
+            pw_i2c=SFF8636_PW_I2C,
             sn_loc=SFF8636_SN,
             calc_cc_fn=_calc_cc_8636,
         )
@@ -1069,6 +1098,7 @@ class EEPROMPatchApp(tk.Tk):
             pages_cfg=CMIS_PAGES,
             fields=CMIS_FIELDS,
             pw_addrs=CMIS_PW_ADDRS,
+            pw_i2c=CMIS_PW_I2C,
             sn_loc=CMIS_SN,
             calc_cc_fn=_calc_cc_cmis,
         )
