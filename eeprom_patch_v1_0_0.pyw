@@ -170,12 +170,20 @@ class CP2112I2C:
     def read_page(self, i2c_8bit, start_reg, num_bytes=128):
         self._check_open()
         target_addr = (ctypes.c_uint8 * 16)(start_reg & 0xFF)
-        st = self._dll.HidSmbus_AddressReadRequest(
-            self._handle, ctypes.c_uint8(i2c_8bit & 0xFE),
-            ctypes.c_uint16(num_bytes), ctypes.c_uint8(1), target_addr)
-        if st != self.HID_SMBUS_SUCCESS:
-            raise IOError(f"AddressReadRequest 실패 (0x{st:02X})")
-        self._wait_complete()
+        for attempt in range(10):   # EEPROM 쓰기 사이클 완료 대기 ACK polling
+            st = self._dll.HidSmbus_AddressReadRequest(
+                self._handle, ctypes.c_uint8(i2c_8bit & 0xFE),
+                ctypes.c_uint16(num_bytes), ctypes.c_uint8(1), target_addr)
+            if st != self.HID_SMBUS_SUCCESS:
+                raise IOError(f"AddressReadRequest 실패 (0x{st:02X})")
+            try:
+                self._wait_complete()
+                break
+            except IOError as e:
+                if "S1=0x00" in str(e) and attempt < 9:
+                    time.sleep(0.010)
+                    continue
+                raise
         remaining = num_bytes; result = []
         while remaining > 0:
             chunk = min(remaining, 61)
