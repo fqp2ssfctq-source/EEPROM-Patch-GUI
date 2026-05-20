@@ -6,7 +6,7 @@ CP2112 USB-HID I2C 브릿지 기반 (SLABHIDtoSMBus.dll).
 """
 import tkinter as tk
 from tkinter import ttk, messagebox
-import threading, time, os, sys, logging, ctypes, csv, copy
+import threading, time, os, sys, logging, ctypes, csv, copy, json
 from datetime import datetime
 
 APP_NAME    = "EEPROM Patch Tool"
@@ -17,6 +17,22 @@ APP_DATE    = "2026-05-18"
 def _app_dir():
     return os.path.dirname(os.path.abspath(
         sys.executable if getattr(sys, "frozen", False) else __file__))
+
+SETTINGS_FILE = os.path.join(_app_dir(), "patch_settings.json")
+
+def _read_settings():
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def _write_settings(data):
+    try:
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logging.warning("설정 저장 실패: %s", e)
 
 # ── Crash log ─────────────────────────────────────────────
 def _setup_crash_log():
@@ -686,6 +702,13 @@ class StandardTab(tk.Frame):
                                     fg=T["t2"], font=fnt_s)
         self.status_lbl.pack(side="left", padx=12)
 
+        # 마지막 설정 복원 후 변경 시 자동 저장
+        self._load_settings()
+        self.pw_type_var.trace_add("write", self._save_settings)
+        for v in self._odm_vars:
+            v.trace_add("write", self._save_settings)
+        self.i2c_var.trace_add("write", self._save_settings)
+
         self._refresh_devices()
         self._add_row()   # 기본 1행
 
@@ -760,6 +783,26 @@ class StandardTab(tk.Frame):
         for child in self.odm_fr.winfo_children():
             try: child.config(state=state)
             except: pass
+
+    def _save_settings(self, *_):
+        data = _read_settings()
+        data[self.std_name] = {
+            "pw_type": self.pw_type_var.get(),
+            "odm_pw":  [v.get() for v in self._odm_vars],
+            "i2c_addr": self.i2c_var.get(),
+        }
+        _write_settings(data)
+
+    def _load_settings(self):
+        cfg = _read_settings().get(self.std_name, {})
+        if "pw_type" in cfg:
+            self.pw_type_var.set(cfg["pw_type"])
+            self._on_pw_type()
+        if "odm_pw" in cfg:
+            for var, val in zip(self._odm_vars, cfg["odm_pw"]):
+                var.set(val)
+        if "i2c_addr" in cfg:
+            self.i2c_var.set(cfg["i2c_addr"])
 
     def _get_pw_bytes(self):
         if self.pw_type_var.get() == "ltdk":
@@ -867,11 +910,12 @@ class StandardTab(tk.Frame):
                 self.after(0, update_ui)
 
             except Exception as e:
+                _msg = str(e)
                 logging.error("Read All 오류", exc_info=True)
-                self.after(0, lambda: (
-                    self._status(f"Read 오류: {e}", T["red"]),
+                self.after(0, lambda m=_msg: (
+                    self._status(f"Read 오류: {m}", T["red"]),
                     self._set_busy(False),
-                    messagebox.showerror("Read 오류", str(e), parent=self)
+                    messagebox.showerror("Read 오류", m, parent=self)
                 ))
             finally:
                 self._close_conn(conn)
@@ -1017,11 +1061,12 @@ class StandardTab(tk.Frame):
                 self.after(0, done)
 
             except Exception as e:
+                _msg = str(e)
                 logging.error("Write All 오류", exc_info=True)
-                self.after(0, lambda: (
-                    self._status(f"쓰기 오류: {e}", T["red"]),
+                self.after(0, lambda m=_msg: (
+                    self._status(f"쓰기 오류: {m}", T["red"]),
                     self._set_busy(False),
-                    messagebox.showerror("쓰기 오류", str(e), parent=self)
+                    messagebox.showerror("쓰기 오류", m, parent=self)
                 ))
             finally:
                 self._close_conn(conn)
